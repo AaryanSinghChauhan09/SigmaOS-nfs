@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+# sigmaos-nfs — NFS server and client helpers for SigmaOS.
+# showmount/exportfs wrapper: server exports, client mounts, status.
+# Inspired by Debian nfs-kernel-server tooling and GNOME Disks share UI.
+#
+# Commands:
+#   sigmaos-nfs server-status    Show NFS server exports and status
+#   sigmaos-nfs client-status    Show current NFS mounts
+#   sigmaos-nfs export PATH      Show/guide export setup for PATH
+#   sigmaos-nfs mount SERVER:/PATH [MOUNTPOINT]
+#   sigmaos-nfs unmount MOUNTPOINT
+#   -h, --help                   Show this help
+#
+# Exit code: 0 ok, 1 usage error, 2 nfs tools missing.
+
+set -u
+PROG="sigmaos-nfs"
+SUDO="${SIGMAOS_SUDO:-sudo}"
+SHOWMOUNT="${SIGMAOS_NFS_SHOWMOUNT:-showmount}"
+EXPORTFS="${SIGMAOS_NFS_EXPORTFS:-exportfs}"
+
+usage() {
+    cat <<EOF
+Usage: $PROG <command> [args]
+
+  server-status           Show /etc/exports and active exports
+  client-status           Show NFS mounts on this machine
+  export PATH             Print the /etc/exports line for PATH
+  mount SERVER:/PATH [MP] Mount remote export (default MP: /mnt/nfs-share)
+  unmount MP              Unmount an NFS mountpoint
+  -h, --help              Show this help
+EOF
+}
+
+cmd_server_status() {
+    echo "== /etc/exports =="
+    cat /etc/exports 2>/dev/null | grep -v '^#' | grep -v '^$' || echo "  (empty)"
+    echo
+    echo "== Active exports =="
+    command -v "$EXPORTFS" >/dev/null 2>&1 && "$EXPORTFS" -v 2>/dev/null || \
+        echo "  exportfs not installed"
+    echo
+    echo "== nfs-server service =="
+    systemctl is-active nfs-server.service 2>/dev/null && echo "  active" || \
+        echo "  inactive (sudo systemctl enable --now nfs-server)"
+}
+
+cmd_client_status() {
+    echo "== NFS mounts =="
+    findmnt -t nfs,nfs4 2>/dev/null || echo "  (none)"
+}
+
+cmd_export() {
+    local path="${1:-}"
+    [[ -z "$path" ]] && { echo "Usage: $PROG export PATH" >&2; return 1; }
+    [[ -d "$path" ]] || { echo "$PROG: not a directory: $path" >&2; return 1; }
+    cat <<EOF
+Add this line to /etc/exports, then: sudo exportfs -ra
+
+  $path *(ro,sync,no_subtree_check,root_squash)
+
+For read-write with a trusted subnet, replace * with your subnet:
+  $path 192.168.1.0/24(rw,sync,no_subtree_check,root_squash)
+
+Then enable the server:
+  sudo systemctl enable --now nfs-server
+EOF
+}
+
+cmd_mount() {
+    local spec="${1:-}" mp="${2:-/mnt/nfs-share}"
+    [[ -z "$spec" ]] && { echo "Usage: $PROG mount SERVER:/PATH [MOUNTPOINT]" >&2; return 1; }
+    [[ "$spec" != *:* ]] && { echo "$PROG: expected SERVER:/PATH form" >&2; return 1; }
+    command -v mount.nfs >/dev/null 2>&1 || command -v mount.nfs4 >/dev/null 2>&1 || {
+        echo "$PROG: nfs-utils not installed" >&2; return 2; }
+    "$SUDO" mkdir -p "$mp"
+    "$SUDO" mount -t nfs "$spec" "$mp" && echo "Mounted $spec -> $mp"
+}
+
+cmd_unmount() {
+    local mp="${1:-}"
+    [[ -z "$mp" ]] && { echo "Usage: $PROG unmount MOUNTPOINT" >&2; return 1; }
+    findmnt -t nfs,nfs4 "$mp" >/dev/null 2>&1 || { echo "$PROG: $mp is not an NFS mount" >&2; return 1; }
+    "$SUDO" umount "$mp" && echo "Unmounted $mp"
+}
+
+case "${1:-server-status}" in
+    server-status|"")  cmd_server_status ;;
+    client-status)      cmd_client_status ;;
+    export)             shift; cmd_export "$@" ;;
+    mount)              shift; cmd_mount "$@" ;;
+    unmount)            shift; cmd_unmount "$@" ;;
+    -h|--help|help) usage; exit 0 ;;
+    *) echo "$PROG: unknown command: $1" >&2; usage >&2; exit 1 ;;
+esac
