@@ -1,6 +1,6 @@
 ---
 name: sigmaos-nfs-maintenance
-description: Maintain SigmaOS-nfs (sigmaos): NFS helpers — server exports/status, client mounts, export-line generator, mount/unmount.
+description: "Maintain SigmaOS-nfs (sigmaos): NFS helpers — server exports/status, client mounts, export-line generator, mount/unmount."
 ---
 
 # SigmaOS-nfs Maintenance & Parity Skill
