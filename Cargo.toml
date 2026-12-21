@@ -3,7 +3,7 @@ name = "sigmaos-nfs"
 version = "0.1.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
-description = "NFS helpers â server exports/status, client mounts, export-line generator, mount/unmount."
+description = "NFS helpers — server exports/status, client mounts, export-line generator, mount/unmount."
 [[bin]]
 name = "sigmaos-nfs"
 path = "src/main.rs"
