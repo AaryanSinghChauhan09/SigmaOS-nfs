@@ -4,7 +4,7 @@ NFS helpers — server exports/status, client mounts, export-line generator, mou
 
 ## Overview
 
-`SigmaOS-nfs` is a SigmaOS component repository. It follows the fleet-wide
+`SigmaOS-nfs` — NFS helpers — server exports/status, client mounts, export-line generator, mount/unmount. It follows the fleet-wide
 engineering principles: single responsibility, fail-fast errors, secure
 defaults, tested code, and SigmaOS identity only.
 
