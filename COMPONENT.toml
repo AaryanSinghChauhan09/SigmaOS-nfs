@@ -8,6 +8,7 @@ kind = "system_tool"
 version = "0.1.0"
 format = "bash"
 id = "sigmaos-nfs"
+language = "shell"
 license = "GPL-3.0-or-later"
 description = "NFS helpers — server exports/status, client mounts, export-line generator, mount/unmount."
 
