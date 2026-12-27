@@ -2,33 +2,31 @@
 
 - **Description:** NFS helpers — server exports/status, client mounts, export-line generator, mount/unmount.
 - **Kind:** system_tool
-- **Language:** Shell · **Maturity:** Stable
-- **Implementation:** Rust crate — 1 source file(s), ~50 non-empty LOC + shell tool(s): `sigmaos-nfs`
+- **Language:** shell · **Maturity:** Stable
+- **Implementation:** shell tool(s): `sigmaos-nfs`
 - **Tests:** `tests/` present
 - **Provides:** `network_sharing`
 
 ## CLI
 
 ```
-Usage: $PROG <command> [args]
+sigmaos-nfs server-status    Show /etc/exports + active exports
+  sigmaos-nfs exports-check    Audit /etc/exports lines (syntax+security)
+  sigmaos-nfs client-status    Show current NFS mounts (/proc/mounts)
+  sigmaos-nfs query SERVER     Remote: showmount -e SERVER exports
+  sigmaos-nfs export PATH      Print the /etc/exports line for PATH
+  sigmaos-nfs mount SERVER:/PATH [MOUNTPOINT] [OPTIONS]
+  sigmaos-nfs unmount MOUNTPOINT
+  -h, --help                   Show this help
 
-  server-status           Show /etc/exports and active exports
-  client-status           Show NFS mounts on this machine
-  export PATH             Print the /etc/exports line for PATH
-  mount SERVER:/PATH [MP] Mount remote export (default MP: /mnt/nfs-share)
-  unmount MP              Unmount an NFS mountpoint
-  -h, --help              Show this help
+Exit code: 0 ok, 1 usage, 2 nfs tools missing.
 ```
 
 ## Test evidence
 
-bash -n clean; verified exports parsing + security audit on fixture (errors/warnings), /proc/mounts listing
+bash -n clean; verified /etc/exports parsing + security audit fixture + /proc/mounts
 
 ## Quick start
-
-```sh
-(no build recipe — see AGENTS.md)
-```
 
 ```sh
 ./sigmaos-nfs --help
@@ -42,7 +40,8 @@ bash -n clean; verified exports parsing + security audit on fixture (errors/warn
 ## Build & Test
 
 ```sh
-(no build recipe — see AGENTS.md)
+bash -n sigmaos-nfs
+./sigmaos-nfs
 ```
 
 ## Agent notes
