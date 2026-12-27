@@ -2,7 +2,7 @@
 
 - **Description:** NFS helpers — server exports/status, client mounts, export-line generator, mount/unmount.
 - **Kind:** system_tool
-- **Language:** Rust · **Maturity:** Stable
+- **Language:** Shell · **Maturity:** Stable
 - **Implementation:** Rust crate — 1 source file(s), ~50 non-empty LOC + shell tool(s): `sigmaos-nfs`
 - **Tests:** `tests/` present
 - **Provides:** `network_sharing`
@@ -22,7 +22,7 @@ Usage: $PROG <command> [args]
 
 ## Test evidence
 
-bash -n clean; usage paths verified
+bash -n clean; verified exports parsing + security audit on fixture (errors/warnings), /proc/mounts listing
 
 ## Quick start
 

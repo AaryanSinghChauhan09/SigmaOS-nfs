@@ -1,53 +1,163 @@
 #!/usr/bin/env bash
 # sigmaos-nfs — NFS server and client helpers for SigmaOS.
-# showmount/exportfs wrapper: server exports, client mounts, status.
+# showmount/exportfs wrappers plus local parsing: structured
+# /etc/exports table, export-line security audit, /proc/mounts client
+# listing (no findmnt dependency), remote showmount queries.
 # Inspired by Debian nfs-kernel-server tooling and GNOME Disks share UI.
 #
 # Commands:
-#   sigmaos-nfs server-status    Show NFS server exports and status
-#   sigmaos-nfs client-status    Show current NFS mounts
-#   sigmaos-nfs export PATH      Show/guide export setup for PATH
-#   sigmaos-nfs mount SERVER:/PATH [MOUNTPOINT]
+#   sigmaos-nfs server-status    Show /etc/exports + active exports
+#   sigmaos-nfs exports-check    Audit /etc/exports lines (syntax+security)
+#   sigmaos-nfs client-status    Show current NFS mounts (/proc/mounts)
+#   sigmaos-nfs query SERVER     Remote: showmount -e SERVER exports
+#   sigmaos-nfs export PATH      Print the /etc/exports line for PATH
+#   sigmaos-nfs mount SERVER:/PATH [MOUNTPOINT] [OPTIONS]
 #   sigmaos-nfs unmount MOUNTPOINT
 #   -h, --help                   Show this help
 #
-# Exit code: 0 ok, 1 usage error, 2 nfs tools missing.
+# Exit code: 0 ok, 1 usage, 2 nfs tools missing.
 
 set -u
 PROG="sigmaos-nfs"
 SUDO="${SIGMAOS_SUDO:-sudo}"
 SHOWMOUNT="${SIGMAOS_NFS_SHOWMOUNT:-showmount}"
 EXPORTFS="${SIGMAOS_NFS_EXPORTFS:-exportfs}"
+EXPORTS="${SIGMAOS_NFS_EXPORTS:-/etc/exports}"
+PROC_MOUNTS="${SIGMAOS_PROC_MOUNTS:-/proc/mounts}"
 
 usage() {
     cat <<EOF
 Usage: $PROG <command> [args]
 
   server-status           Show /etc/exports and active exports
+  exports-check           Audit /etc/exports syntax + risky options
   client-status           Show NFS mounts on this machine
+  query SERVER            showmount -e SERVER (remote export list)
   export PATH             Print the /etc/exports line for PATH
-  mount SERVER:/PATH [MP] Mount remote export (default MP: /mnt/nfs-share)
+  mount SERVER:/PATH [MP] [OPTIONS]   Mount remote export
   unmount MP              Unmount an NFS mountpoint
   -h, --help              Show this help
 EOF
 }
 
+# --- /etc/exports parsing ---
+
+# One export line: path ws client[(opts)] [client[(opts)]...]
+# Emit TSV: path<TAB>client<TAB>opts
+parse_exports() {
+    [[ -r "$EXPORTS" ]] || return 0
+    grep -vE '^\s*(#|$)' "$EXPORTS" | while IFS= read -r line; do
+        # strip inline comments (naive: everything after unquoted #)
+        line="${line%%#*}"
+        [[ -z "${line// /}" ]] && continue
+        # path is first field
+        local path rest
+        read -r path rest <<<"$line"
+        # remaining whitespace-separated client specs
+        for spec in $rest; do
+            local client opts=""
+            if [[ "$spec" == *"("* && "$spec" == *")"* ]]; then
+                client="${spec%%(*}"
+                opts="${spec#*(}"; opts="${opts%)}"
+            else
+                client="$spec"
+            fi
+            printf '%s\t%s\t%s\n' "$path" "$client" "$opts"
+        done
+    done
+}
+
+exports_lines() { # raw non-comment non-empty lines
+    [[ -r "$EXPORTS" ]] || return 0
+    grep -vE '^\s*(#|$)' "$EXPORTS" | sed 's/#.*//; s/[[:space:]]*$//'
+}
+
 cmd_server_status() {
-    echo "== /etc/exports =="
-    cat /etc/exports 2>/dev/null | grep -v '^#' | grep -v '^$' || echo "  (empty)"
+    echo "== /etc/exports ($EXPORTS) =="
+    local rows; rows=$(exports_lines)
+    if [[ -z "$rows" ]]; then
+        echo "  (empty or missing)"
+    else
+        printf '%-40s %-22s %s\n' PATH CLIENT OPTIONS
+        parse_exports | while IFS=$'\t' read -r p c o; do
+            printf '%-40s %-22s %s\n' "$p" "$c" "${o:-default}"
+        done
+        echo
+        echo "-- raw --"; echo "$rows" | sed 's/^/  /'
+    fi
     echo
     echo "== Active exports =="
-    command -v "$EXPORTFS" >/dev/null 2>&1 && "$EXPORTFS" -v 2>/dev/null || \
+    if command -v "$EXPORTFS" >/dev/null 2>&1; then
+        "$EXPORTFS" -v 2>/dev/null || echo "  (exportfs failed — is nfs-server running?)"
+    else
         echo "  exportfs not installed"
+    fi
     echo
     echo "== nfs-server service =="
-    systemctl is-active nfs-server.service 2>/dev/null && echo "  active" || \
-        echo "  inactive (sudo systemctl enable --now nfs-server)"
+    local st; st=$(systemctl is-active nfs-server.service 2>/dev/null); st=${st:-unknown}
+    echo "  $st"
+    [[ "$st" == active ]] || echo "  enable: sudo systemctl enable --now nfs-server"
+}
+
+cmd_exports_check() {
+    local errs=0 warns=0 line=0
+    [[ -r "$EXPORTS" ]] || { echo "$PROG: $EXPORTS not readable" >&2; return 2; }
+    while IFS= read -r raw; do
+        line=$((line+1))
+        local clean="${raw%%#*}"
+        [[ -z "${clean// /}" ]] && continue
+        # must have at least path + one client
+        local path rest
+        read -r path rest <<<"$clean"
+        if [[ -z "$rest" ]]; then
+            echo "error:$line: export has path but no clients: $clean" >&2; errs=$((errs+1)); continue
+        fi
+        [[ -d "$path" ]] || { echo "warn:$line: path does not exist: $path" >&2; warns=$((warns+1)); }
+        # client+opts audit
+        for spec in $rest; do
+            local opts=""
+            [[ "$spec" == *"("* ]] && { opts="${spec#*(}"; opts="${opts%)*}"; }
+            # security-sensitive options
+            case ",$opts," in
+                *,no_root_squash,*) echo "warn:$line: no_root_squash on '$spec' — remote root gets local root" >&2; warns=$((warns+1));;
+                *,no_all_squash,*) echo "warn:$line: no_all_squash on '$spec'" >&2; warns=$((warns+1));;
+                *,insecure,*)      echo "warn:$line: insecure locks on '$spec' (allows ports <1024)" >&2; warns=$((warns+1));;
+                *,sec=none,*)      echo "warn:$line: sec=none on '$spec' — unauthenticated access" >&2; warns=$((warns+1));;
+            esac
+            # world-writable client check
+            if [[ "$spec" == *"*"* ]]; then
+                echo "warn:$line: world-accessible export to '*' — restrict to subnet if possible" >&2
+                warns=$((warns+1))
+            fi
+        done
+    done < "$EXPORTS"
+    echo "$EXPORTS: $errs error(s), $warns warning(s)"
+    [[ $errs -gt 0 ]] && return 1
+    return 0
 }
 
 cmd_client_status() {
-    echo "== NFS mounts =="
-    findmnt -t nfs,nfs4 2>/dev/null || echo "  (none)"
+    echo "== NFS mounts (/proc/mounts) =="
+    local found=0
+    while read -r dev mp fstype opts dump pass; do
+        case "$fstype" in nfs|nfs4)
+            found=1
+            printf '%-40s %-10s %s\n' "$mp" "$fstype" "$opts"
+            echo "    <- $dev" ;;
+        esac
+    done < "$PROC_MOUNTS"
+    [[ $found == 0 ]] && echo "  (none)"
+    # also autofs /etc/auto.* hints
+    ls /etc/auto.* 2>/dev/null | grep -v auto.master | while read -r f; do
+        echo "autofs map: $f"; done
+}
+
+cmd_query() {
+    local srv="${1:-}"
+    [[ -n "$srv" ]] || { echo "Usage: $PROG query SERVER" >&2; return 1; }
+    command -v "$SHOWMOUNT" >/dev/null 2>&1 || {
+        echo "$PROG: showmount not installed (nfs-utils)" >&2; return 2; }
+    "$SHOWMOUNT" -e "$srv" 2>&1
 }
 
 cmd_export() {
@@ -55,12 +165,18 @@ cmd_export() {
     [[ -z "$path" ]] && { echo "Usage: $PROG export PATH" >&2; return 1; }
     [[ -d "$path" ]] || { echo "$PROG: not a directory: $path" >&2; return 1; }
     cat <<EOF
-Add this line to /etc/exports, then: sudo exportfs -ra
+Add this line to $EXPORTS, then: sudo exportfs -ra
 
   $path *(ro,sync,no_subtree_check,root_squash)
 
 For read-write with a trusted subnet, replace * with your subnet:
   $path 192.168.1.0/24(rw,sync,no_subtree_check,root_squash)
+
+Security notes (exports-check flags these):
+  no_root_squash  lets remote root act as local root — avoid unless required
+  insecure        allows mounts from ports <1024 — usually unwanted
+  sec=none        disables RPCSEC_GSS — unauthenticated
+  *               world-accessible — prefer a subnet or IP list
 
 Then enable the server:
   sudo systemctl enable --now nfs-server
@@ -68,25 +184,33 @@ EOF
 }
 
 cmd_mount() {
-    local spec="${1:-}" mp="${2:-/mnt/nfs-share}"
-    [[ -z "$spec" ]] && { echo "Usage: $PROG mount SERVER:/PATH [MOUNTPOINT]" >&2; return 1; }
+    local spec="${1:-}" mp="${2:-/mnt/nfs-share}" opts="${3:-}"
+    [[ -z "$spec" ]] && { echo "Usage: $PROG mount SERVER:/PATH [MOUNTPOINT] [OPTIONS]" >&2; return 1; }
     [[ "$spec" != *:* ]] && { echo "$PROG: expected SERVER:/PATH form" >&2; return 1; }
     command -v mount.nfs >/dev/null 2>&1 || command -v mount.nfs4 >/dev/null 2>&1 || {
         echo "$PROG: nfs-utils not installed" >&2; return 2; }
+    # refuse to mount over a non-empty dir without -f semantics? keep simple:
     "$SUDO" mkdir -p "$mp"
-    "$SUDO" mount -t nfs "$spec" "$mp" && echo "Mounted $spec -> $mp"
+    if [[ -n "$opts" ]]; then
+        "$SUDO" mount -t nfs -o "$opts" "$spec" "$mp" && echo "Mounted $spec -> $mp ($opts)"
+    else
+        "$SUDO" mount -t nfs "$spec" "$mp" && echo "Mounted $spec -> $mp"
+    fi
 }
 
 cmd_unmount() {
     local mp="${1:-}"
     [[ -z "$mp" ]] && { echo "Usage: $PROG unmount MOUNTPOINT" >&2; return 1; }
-    findmnt -t nfs,nfs4 "$mp" >/dev/null 2>&1 || { echo "$PROG: $mp is not an NFS mount" >&2; return 1; }
+    grep -q " $mp nfs" "$PROC_MOUNTS" || grep -q " $mp nfs4" "$PROC_MOUNTS" || {
+        echo "$PROG: $mp is not an NFS mount" >&2; return 1; }
     "$SUDO" umount "$mp" && echo "Unmounted $mp"
 }
 
 case "${1:-server-status}" in
     server-status|"")  cmd_server_status ;;
+    exports-check|check) cmd_exports_check ;;
     client-status)      cmd_client_status ;;
+    query)              shift; cmd_query "$@" ;;
     export)             shift; cmd_export "$@" ;;
     mount)              shift; cmd_mount "$@" ;;
     unmount)            shift; cmd_unmount "$@" ;;
